@@ -1717,6 +1717,22 @@ vect_simplify_guarded_inner_loop (class loop *loop)
   taken_e->flags &= ~(EDGE_TRUE_VALUE | EDGE_FALSE_VALUE);
   taken_e->flags |= EDGE_FALLTHRU;
   taken_e->probability = profile_probability::always ();
+
+  /* Request outer-loop unroll-and-jam on the accepted shape.
+     The unroll replicates outer-loop lanes, exposing additional
+     independent SIMD chains through a retained inner-loop
+     recurrence; it does not reassociate the inner accumulator, so
+     it is legal independently of -ffast-math.  Feeds the
+     user_unroll path in vect_analyze_loop, which turns
+     loop->unroll into a suggested_unroll_factor of
+     loop->unroll / vector_factor.  Left as 8 so that on
+     VF=4 vectors it requests unroll 2 (the AVX2 sweet spot with
+     two FMA ports), on VF=8 it requests 1 (no-op — a wider
+     vector already supplies enough lane-chains), and on VF=2 it
+     requests 4.  Respect any user annotation already present.  */
+  if (loop->unroll == 0)
+    loop->unroll = 8;
+
   return true;
 }
 
