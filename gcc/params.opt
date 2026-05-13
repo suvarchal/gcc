@@ -830,6 +830,10 @@ The maximum number of insns of an unswitched loop.
 Common Joined UInteger Var(param_max_unswitch_depth) Init(50) IntegerRange(1, 50) Param Optimization
 The maximum depth of a loop nest to be unswitched.
 
+-param=max-loop-guard-hoist-insns=
+Common Joined UInteger Var(param_max_loop_guard_hoist_insns) Init(50) Param Optimization
+The maximum estimated number of insns inside an outer loop whose body may be duplicated when hoisting a loop-invariant guard out of an inner loop.  Beyond this size the body's duplication into both the guard-true and guard-false paths tends to harm performance (register pressure on vectorisable inner loops, instruction-cache pressure) more than the per-iteration branch savings it buys.
+
 -param=max-variable-expansions-in-unroller=
 Common Joined UInteger Var(param_max_variable_expansions) Init(1) Param Optimization
 If -fvariable-expansion-in-unroller is used, the maximum number of times that an individual variable is expanded during loop unrolling.

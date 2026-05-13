@@ -1270,6 +1270,33 @@ find_loop_guard (class loop *loop, vec<gimple *> &dbg_to_reset)
 	}
     }
 
+  /* Cost gate: hoisting the guard duplicates the outer loop body once for
+     the guard-true path and once for the guard-false path.  When that body
+     contains a vectorisable inner loop, the duplication causes the inner
+     SIMD body to be emitted twice and the increased register pressure
+     spills ymm-live values to the stack — a net regression vs the
+     un-hoisted form.  Refuse to hoist when the duplicated body is large.
+     The threshold is exposed as --param=max-loop-guard-hoist-insns
+     (default 50, matching the existing max-unswitch-insns).  */
+  {
+    unsigned int insns = 0;
+    for (i = 0; i < loop->num_nodes; i++)
+      for (gimple_stmt_iterator gsi = gsi_start_bb (body[i]);
+	   !gsi_end_p (gsi); gsi_next (&gsi))
+	insns += estimate_num_insns (gsi_stmt (gsi), &eni_size_weights);
+    if (insns > (unsigned) param_max_loop_guard_hoist_insns)
+      {
+	if (dump_enabled_p ())
+	  dump_printf_loc (MSG_MISSED_OPTIMIZATION, loc,
+			   "Refusing to hoist guard: loop body has %u insns,"
+			   " exceeds --param=max-loop-guard-hoist-insns=%u\n",
+			   insns,
+			   (unsigned) param_max_loop_guard_hoist_insns);
+	guard_edge = NULL;
+	goto end;
+      }
+  }
+
   if (dump_enabled_p ())
     dump_printf_loc (MSG_NOTE, loc,
 		     "suitable to hoist\n");
