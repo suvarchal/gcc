@@ -811,6 +811,7 @@ close_unit_1 (gfc_unit *u, int locked)
   delete_unit (u);
 
   free (u->filename);
+  free (u->cbuf);
   free (u->zbuf);
   free (u->dbuf);
   u->filename = NULL;
