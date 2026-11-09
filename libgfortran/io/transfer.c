@@ -2921,10 +2921,11 @@ async_pack_array (gfc_array_char *desc, size_t elem_bytes, char *dest)
   char *data;
 
   rank = GFC_DESCRIPTOR_RANK (desc);
+  index_type span = desc->span > 0 ? desc->span : (index_type) elem_bytes;
   for (n = 0; n < rank; n++)
     {
       count[n] = 0;
-      stride[n] = GFC_DESCRIPTOR_STRIDE_BYTES (desc, n);
+      stride[n] = GFC_DESCRIPTOR_STRIDE (desc, n) * span;
       extent[n] = GFC_DESCRIPTOR_EXTENT (desc, n);
       if (extent[n] <= 0)
 	return;
@@ -3179,10 +3180,13 @@ transfer_array_inner (st_parameter_dt *dtp, gfc_array_char *desc, int kind,
 
   rank = GFC_DESCRIPTOR_RANK (desc);
 
+  /* Byte strides follow the descriptor's span, which differs from the
+     element length for a pointer into a derived-type component.  */
+  index_type span = desc->span > 0 ? desc->span : GFC_DESCRIPTOR_SIZE (desc);
   for (n = 0; n < rank; n++)
     {
       count[n] = 0;
-      stride[n] = GFC_DESCRIPTOR_STRIDE_BYTES(desc,n);
+      stride[n] = GFC_DESCRIPTOR_STRIDE (desc, n) * span;
       extent[n] = GFC_DESCRIPTOR_EXTENT(desc,n);
 
       /* If the extent of even one dimension is zero, then the entire
@@ -3325,6 +3329,7 @@ transfer_array (st_parameter_dt *dtp, gfc_array_char *desc, int kind,
 		  async_pack_array (desc, elem_bytes, owned);
 		GFC_DESCRIPTOR_DATA (d) = owned;
 		d->offset = 0;
+		d->span = elem_bytes;
 		for (n = 0; n < rank; n++)
 		  {
 		    index_type lb = GFC_DESCRIPTOR_LBOUND (desc, n);

@@ -2715,15 +2715,25 @@ gfc_trans_transfer (gfc_code * code)
 	}
 
       /* These expressions don't always have the dtype element length set
-	 correctly, rendering them useless for array transfer.  */
+	 correctly, rendering them useless for array transfer.  Pointer
+	 arrays of intrinsic numeric type are fine: their element length is
+	 fixed by the kind, and the library walks the array with the
+	 descriptor's span, so a pointer into a derived-type component or a
+	 strided target is transferred correctly.  Scalarizing them instead
+	 costs one library call per element, which makes asynchronous I/O
+	 of pointer arrays (one queue item per element) unusable.  */
       if (expr->ts.type != BT_CLASS
 	 && expr->expr_type == EXPR_VARIABLE
 	 && ((expr->symtree->n.sym->ts.type == BT_DERIVED && expr->ts.deferred)
 	     || (expr->symtree->n.sym->assoc
 		 && expr->symtree->n.sym->assoc->variable)
-	     || gfc_expr_attr (expr).pointer
+	     || (gfc_expr_attr (expr).pointer
+		 && !gfc_numeric_ts (&expr->ts)
+		 && expr->ts.type != BT_LOGICAL)
 	     || (expr->symtree->n.sym->attr.pointer
-		 && gfc_expr_attr (expr).target)))
+		 && gfc_expr_attr (expr).target
+		 && !gfc_numeric_ts (&expr->ts)
+		 && expr->ts.type != BT_LOGICAL)))
 	goto scalarize;
 
       /* With array-bounds checking enabled, force scalarization in some
