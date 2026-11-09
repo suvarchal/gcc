@@ -589,6 +589,7 @@ Malformed environment variables are silently ignored.
 * GFORTRAN_ASYNC_COPY_LIMIT:: Limit for outstanding asynchronous copies
 * GFORTRAN_ASYNC_COPY_THREADS:: Threads for copying asynchronous output
 * GFORTRAN_COMPRESS:: Compress unformatted sequential files
+* GFORTRAN_ASYNC_IO_CPUS:: CPUs for the asynchronous I/O threads
 @end menu
 
 @node TMPDIR
@@ -846,6 +847,20 @@ variable set cannot be read by programs linked against a GNU Fortran
 runtime without blosc support, which report an error when opening them.
 Direct access, stream access and formatted files are not affected.
 The default is no compression.
+
+@node GFORTRAN_ASYNC_IO_CPUS
+@section @env{GFORTRAN_ASYNC_IO_CPUS}---CPUs for the asynchronous I/O threads
+
+A list of CPUs such as @code{16-31} or @code{8,10-11}, or @code{all}.
+The thread that performs the I/O of a unit opened with
+@code{ASYNCHRONOUS='YES'} is restricted to these CPUs.  By default the
+thread inherits the CPU affinity of the thread that executes the
+@code{OPEN}; when the program pins its OpenMP threads, for example with
+@env{OMP_PROC_BIND}, this is the place of one OpenMP thread, and the
+I/O thread then competes with that thread for a core while output is
+in flight.  Setting this variable to otherwise idle CPUs, for example the
+efficiency cores of a hybrid processor, avoids that.  Only supported on
+GNU/Linux; elsewhere the variable is ignored.
 
 @c =====================================================================
 @c PART II: LANGUAGE REFERENCE
