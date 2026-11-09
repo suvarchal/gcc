@@ -179,11 +179,25 @@ async_io (void *arg)
 		  NOTE ("Received AIO_CLOSE during error condition");
 		  goto finish_thread;
 		}
+	      else if (ctq->type == AIO_DATA_TRANSFER_INIT)
+		{
+		  /* Keep io_lock balanced with the matching DONE item and
+		     release the parameter block we will never install.  */
+		  LOCK (&au->io_lock);
+		  free (ctq->new_pdt);
+		}
+	      else if (ctq->type == AIO_TRANSFER_ARRAY)
+		free (ctq->arg.array.desc);
 	    }
 
   	  NOTE ("Next ctq, current id: %d", au->id.low);
-  	  if (ctq->has_id && au->id.waiting == au->id.low++)
-	    SIGNAL (&au->id.done);
+	  if (ctq->has_id)
+	    {
+	      /* IDs below au->id.low are complete.  Wake every waiter;
+		 each one re-checks its own condition.  */
+	      au->id.low++;
+	      SIGNAL (&au->id.done);
+	    }
 
 	  ctq = ctq->next;
 	}
@@ -426,7 +440,7 @@ async_wait_id (st_parameter_common *cmp, async_unit *au, int i)
     }
 
   LOCK (&au->lock);
-  if (i > au->id.high)
+  if (i < 0 || i >= au->id.high)
     {
       generate_error_common (cmp, LIBERROR_BAD_WAIT_ID, NULL);
       UNLOCK (&au->lock);
@@ -437,10 +451,29 @@ async_wait_id (st_parameter_common *cmp, async_unit *au, int i)
   if (au->id.waiting < i)
     au->id.waiting = i;
   SIGNAL (&(au->work));
+  /* A stale pending flag from an earlier broadcast must not let us
+     skip the wait; the condition below is what matters.  */
+  REVOKE_SIGNAL (&(au->id.done));
   WAIT_SIGNAL_MUTEX (&(au->id.done),
-		     (au->id.low >= au->id.waiting || au->empty), &au->lock);
+		     (au->id.low > i || au->empty), &au->lock);
   LOCK (&au->lock);
   ret = collect_async_errors (cmp, au);
+  UNLOCK (&au->lock);
+  return ret;
+}
+
+/* Return an ID for a data transfer statement that was completed
+   synchronously on an asynchronous unit (for example because it
+   contained a DTIO item).  The unit is locked by the caller, so no
+   other statement can be enqueued while we hand out the ID.  */
+
+int
+async_complete_id (async_unit *au)
+{
+  int ret;
+  LOCK (&au->lock);
+  ret = au->id.high++;
+  au->id.low++;
   UNLOCK (&au->lock);
   return ret;
 }
@@ -552,6 +585,13 @@ bool
 async_wait_id (st_parameter_common *cmp, async_unit *au, int i)
 {
   return false;
+}
+
+/* Do-nothing function, which will not be called.  */
+int
+async_complete_id (async_unit *au)
+{
+  return 0;
 }
 
 /* Do-nothing function, which will not be called.  */

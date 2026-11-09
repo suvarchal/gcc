@@ -354,7 +354,7 @@ inquire_via_unit (st_parameter_inquire *iqp, gfc_unit *u)
 		{
 		  int id;
 		  id = *(iqp->id);
-		  *(iqp->pending) = id > u->au->id.low;
+		  *(iqp->pending) = id >= u->au->id.low;
 		}
 	      else
 		{

@@ -2937,6 +2937,14 @@ transfer_array_write (st_parameter_dt *dtp, gfc_array_char *desc, int kind,
 void
 transfer_derived (st_parameter_dt *parent, void *dtio_source, void *dtio_proc)
 {
+  if (parent->u.p.current_unit && parent->u.p.current_unit->au
+      && parent->u.p.async)
+    {
+      generate_error (&parent->common, LIBERROR_OPTION_CONFLICT,
+		      "Derived type with defined I/O in asynchronous "
+		      "data transfer statement");
+      return;
+    }
   if (parent->u.p.current_unit)
     {
       if (parent->u.p.current_unit->flags.form == FORM_UNFORMATTED)
@@ -3257,6 +3265,17 @@ data_transfer_init (st_parameter_dt *dtp, int read_flag)
     }
 
   au = dtp->u.p.current_unit->au;
+  if (au && dtp->u.p.async && (cf & IOPARM_DT_HAS_UDTIO))
+    {
+      /* A DTIO item runs user code that performs child data transfers on
+	 this unit.  Running that on the I/O thread would deadlock against
+	 the unit lock held by statements waiting on this unit, so complete
+	 such statements synchronously after draining the queue.  The ID=
+	 variable is still assigned, see st_write_done / st_read_done.  */
+      if (async_wait (&(dtp->common), au))
+	return;
+      dtp->u.p.async = 0;
+    }
   if (au)
     {
       if (dtp->u.p.async)
@@ -4688,19 +4707,23 @@ st_read_done (st_parameter_dt *dtp)
 {
   if (dtp->u.p.current_unit)
     {
-      if (dtp->u.p.current_unit->au)
+      if (dtp->u.p.current_unit->au && dtp->u.p.async)
 	{
 	  if (dtp->common.flags & IOPARM_DT_HAS_ID)
 	    *dtp->id = enqueue_done_id (dtp->u.p.current_unit->au, AIO_READ_DONE);
 	  else
-	    {
-	      if (dtp->u.p.async)
-		enqueue_done (dtp->u.p.current_unit->au, AIO_READ_DONE);
-	    }
+	    enqueue_done (dtp->u.p.current_unit->au, AIO_READ_DONE);
 	  unlock_unit (dtp->u.p.current_unit);
 	}
       else
-	st_read_done_worker (dtp, true);  /* Calls unlock_unit.  */
+	{
+	  /* Synchronous completion.  A statement that asked for an ID but
+	     was completed synchronously still gets one.  */
+	  if (dtp->u.p.current_unit->au
+	      && (dtp->common.flags & IOPARM_DT_HAS_ID))
+	    *dtp->id = async_complete_id (dtp->u.p.current_unit->au);
+	  st_read_done_worker (dtp, true);  /* Calls unlock_unit.  */
+	}
     }
 
   library_end ();
@@ -4793,16 +4816,18 @@ st_write_done (st_parameter_dt *dtp)
 	    *dtp->id = enqueue_done_id (dtp->u.p.current_unit->au,
 					AIO_WRITE_DONE);
 	  else
-	    {
-	      /* We perform synchronous I/O on an asynchronous unit, so no need
-		 to enqueue AIO_READ_DONE.  */
-	      if (dtp->u.p.async)
-		enqueue_done (dtp->u.p.current_unit->au, AIO_WRITE_DONE);
-	    }
+	    enqueue_done (dtp->u.p.current_unit->au, AIO_WRITE_DONE);
 	  unlock_unit (dtp->u.p.current_unit);
 	}
       else
-	st_write_done_worker (dtp, true);  /* Calls unlock_unit.  */
+	{
+	  /* Synchronous completion.  A statement that asked for an ID but
+	     was completed synchronously still gets one.  */
+	  if (dtp->u.p.current_unit->au
+	      && (dtp->common.flags & IOPARM_DT_HAS_ID))
+	    *dtp->id = async_complete_id (dtp->u.p.current_unit->au);
+	  st_write_done_worker (dtp, true);  /* Calls unlock_unit.  */
+	}
     }
 
   library_end ();
