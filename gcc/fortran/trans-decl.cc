@@ -753,8 +753,15 @@ gfc_finish_var_decl (tree decl, gfc_symbol * sym)
 	      && CLASS_DATA (sym)->ts.u.derived->attr.has_dtio_procs)))
     TREE_STATIC (decl) = 1;
 
-  /* Treat asynchronous variables the same as volatile, for now.  */
-  if (sym->attr.volatile_ || sym->attr.asynchronous)
+  /* Treat asynchronous variables the same as volatile, unless
+     -fno-async-volatile.  The volatile treatment is what the standard's
+     wording suggests, but with libgfortran's implementation the pending
+     I/O only touches the variable inside the data transfer statement and
+     the matching WAIT, both opaque library calls through which the
+     variable's address has escaped, so the optimizer already cannot
+     cache it across them.  Volatile additionally forbids vectorization
+     and register promotion in every loop over the variable.  */
+  if (sym->attr.volatile_ || (sym->attr.asynchronous && flag_async_volatile))
     {
       TREE_THIS_VOLATILE (decl) = 1;
       TREE_SIDE_EFFECTS (decl) = 1;
