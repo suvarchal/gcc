@@ -1806,7 +1806,15 @@ unformatted_write (st_parameter_dt *dtp, bt type,
 
       dtp->u.p.current_unit->compress_typesize
 	= type == BT_CHARACTER ? 1 : type == BT_COMPLEX ? kind : (int) size;
-      write_buf (dtp, source, stride * nelems);
+      if (dtp->u.p.current_unit->uring && dtp->u.p.async
+	  && !options.async_copy)
+	{
+	  stream_uring_nocopy (dtp->u.p.current_unit->s, true);
+	  write_buf (dtp, source, stride * nelems);
+	  stream_uring_nocopy (dtp->u.p.current_unit->s, false);
+	}
+      else
+	write_buf (dtp, source, stride * nelems);
     }
   else
     {
@@ -5759,6 +5767,9 @@ st_read_done (st_parameter_dt *dtp)
 	  if (dtp->u.p.current_unit->au
 	      && (dtp->common.flags & IOPARM_DT_HAS_ID))
 	    *dtp->id = async_complete_id (dtp->u.p.current_unit->au);
+	  else if (dtp->u.p.current_unit->uring
+		   && (dtp->common.flags & IOPARM_DT_HAS_ID))
+	    *dtp->id = ++dtp->u.p.current_unit->uring_id;
 	  st_read_done_worker (dtp, true);  /* Calls unlock_unit.  */
 	}
     }
@@ -5863,6 +5874,9 @@ st_write_done (st_parameter_dt *dtp)
 	  if (dtp->u.p.current_unit->au
 	      && (dtp->common.flags & IOPARM_DT_HAS_ID))
 	    *dtp->id = async_complete_id (dtp->u.p.current_unit->au);
+	  else if (dtp->u.p.current_unit->uring
+		   && (dtp->common.flags & IOPARM_DT_HAS_ID))
+	    *dtp->id = ++dtp->u.p.current_unit->uring_id;
 	  st_write_done_worker (dtp, true);  /* Calls unlock_unit.  */
 	}
     }
@@ -5893,6 +5907,8 @@ st_wait_async (st_parameter_wait *wtp)
       else
 	async_wait (&(wtp->common), u->au);
     }
+  else if (u && u->uring && stream_uring_wait (u->s) < 0)
+    generate_error (&wtp->common, LIBERROR_OS, NULL);
 
   unlock_unit (u);
 }

@@ -649,6 +649,9 @@ internal_proto (async_copy_buffer);
 void async_copy_mem (void *, const void *, size_t);
 internal_proto (async_copy_mem);
 
+bool async_io_cpu_mask (void *, size_t);
+internal_proto (async_io_cpu_mask);
+
 int async_complete_id (async_unit *);
 internal_proto (async_complete_id);
 

@@ -189,6 +189,18 @@ internal_proto(stream_isatty);
 extern int stream_ttyname (stream *, char *, size_t);
 internal_proto(stream_ttyname);
 
+extern bool stream_uring_enable (stream *);
+internal_proto(stream_uring_enable);
+
+extern void stream_uring_nocopy (stream *, bool);
+internal_proto(stream_uring_nocopy);
+
+extern int stream_uring_wait (stream *);
+internal_proto(stream_uring_wait);
+
+extern bool stream_uring_pending (stream *);
+internal_proto(stream_uring_pending);
+
 #ifdef HAVE_BLOSC2
 extern stream *gfc_zstream_open (stream *, const char *, bool);
 internal_proto (gfc_zstream_open);

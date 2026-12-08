@@ -213,6 +213,9 @@ static variable variable_table[] = {
      executes instead of reading the variables from the I/O thread.  */
   { "GFORTRAN_ASYNC_COPY", 0, &options.async_copy, init_boolean },
 
+  /* Write asynchronous units through io_uring, without an I/O thread.  */
+  { "GFORTRAN_ASYNC_URING", 0, &options.async_uring, init_boolean },
+
   /* Limit in MiB for outstanding copied asynchronous output per unit.  */
   { "GFORTRAN_ASYNC_COPY_LIMIT", 0, &options.async_copy_limit, init_integer },
 

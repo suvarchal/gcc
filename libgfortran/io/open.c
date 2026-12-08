@@ -684,10 +684,16 @@ new_unit (st_parameter_open *opp, gfc_unit *u, unit_flags *flags)
     u->fbuf = NULL;
 
   /* Check if asynchrounous.  */
+  u->au = NULL;
+  u->uring = 0;
+  u->uring_id = 0;
   if (flags->async == ASYNC_YES)
-    init_async_unit (u);
-  else
-    u->au = NULL;
+    {
+      if (options.async_uring && stream_uring_enable (u->s))
+	u->uring = 1;
+      else
+	init_async_unit (u);
+    }
 
   /* Blosc compression of unformatted sequential files.  An existing
      non-empty file decides for itself by its header record; a new or

@@ -45,11 +45,11 @@
 #define HAVE_ASYNC_IO_AFFINITY 1
 #endif
 
-/* Apply GFORTRAN_ASYNC_IO_CPUS to the calling (I/O) thread.  Malformed
-   lists are ignored.  */
+/* Store the CPUs of GFORTRAN_ASYNC_IO_CPUS in the cpu_set_t at SETP.
+   Returns false if the variable is unset or malformed.  */
 
-static void
-apply_io_thread_affinity (void)
+bool
+async_io_cpu_mask (void *setp, size_t size)
 {
 #ifdef HAVE_ASYNC_IO_AFFINITY
   const char *p = options.async_io_cpus;
@@ -57,8 +57,8 @@ apply_io_thread_affinity (void)
   long ncpu;
   int any = 0;
 
-  if (p == NULL)
-    return;
+  if (p == NULL || size < sizeof (set))
+    return false;
   ncpu = sysconf (_SC_NPROCESSORS_CONF);
   if (ncpu <= 0 || ncpu > CPU_SETSIZE)
     ncpu = CPU_SETSIZE;
@@ -75,14 +75,14 @@ apply_io_thread_affinity (void)
 	char *end;
 	long a = strtol (p, &end, 10), b;
 	if (end == p)
-	  return;
+	  return false;
 	b = a;
 	p = end;
 	if (*p == '-')
 	  {
 	    b = strtol (p + 1, &end, 10);
 	    if (end == p + 1)
-	      return;
+	      return false;
 	    p = end;
 	  }
 	for (long c = a; c <= b; c++)
@@ -94,9 +94,24 @@ apply_io_thread_affinity (void)
 	if (*p == ',')
 	  p++;
 	else if (*p)
-	  return;
+	  return false;
       }
-  if (any)
+  if (!any)
+    return false;
+  memcpy (setp, &set, sizeof (set));
+  return true;
+#else
+  (void) setp, (void) size;
+  return false;
+#endif
+}
+
+static void
+apply_io_thread_affinity (void)
+{
+#ifdef HAVE_ASYNC_IO_AFFINITY
+  cpu_set_t set;
+  if (async_io_cpu_mask (&set, sizeof (set)))
     pthread_setaffinity_np (pthread_self (), sizeof (set), &set);
 #endif
 }

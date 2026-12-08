@@ -28,6 +28,7 @@ see the files COPYING3 and COPYING.RUNTIME respectively.  If not, see
 #include "io.h"
 #include "unix.h"
 #include "async.h"
+#include "uring.h"
 #include <limits.h>
 
 #ifdef HAVE_UNISTD_H
@@ -218,6 +219,15 @@ typedef struct
   ino_t st_ino;
 
   bool unbuffered;  /* Buffer should be flushed after each I/O statement.  */
+
+#ifdef HAVE_GFC_URING
+  /* Deferred writes (GFORTRAN_ASYNC_URING): the ring, the file position
+     the next raw write goes to, and whether large items may be written
+     from the caller's memory.  */
+  gfc_uring *ur;
+  gfc_offset ur_pos;
+  bool ur_nocopy;
+#endif
 }
 unix_stream;
 
@@ -308,9 +318,59 @@ raw_flush (unix_stream *s  __attribute__ ((unused)))
    larger than 2 GB as well.  */
 #define MAX_CHUNK 2147479552
 
+#ifdef HAVE_GFC_URING
+static ssize_t
+ur_write (unix_stream *s, const void *buf, ssize_t nbyte)
+{
+  void *owned = NULL;
+  size_t cap = 0;
+
+  if (buf == s->buffer)
+    {
+      size_t newcap;
+      owned = s->buffer;
+      cap = s->buffer_size;
+      s->buffer = gfc_uring_alloc (s->ur, s->buffer_size, &newcap);
+    }
+  else if (!s->ur_nocopy)
+    {
+      owned = gfc_uring_alloc (s->ur, nbyte, &cap);
+      async_copy_mem (owned, buf, nbyte);
+      buf = owned;
+    }
+  if (gfc_uring_write (s->ur, s->fd, buf, nbyte, s->ur_pos, owned, cap) < 0)
+    return -1;
+  s->ur_pos += nbyte;
+  return nbyte;
+}
+#endif
+
 static ssize_t
 raw_read (unix_stream *s, void *buf, ssize_t nbyte)
 {
+#ifdef HAVE_GFC_URING
+  if (s->ur)
+    {
+      ssize_t done = 0;
+      if (gfc_uring_wait (s->ur) < 0)
+	return -1;
+      while (done < nbyte)
+	{
+	  ssize_t trans = pread (s->fd, (char *) buf + done, nbyte - done,
+				 s->ur_pos + done);
+	  if (trans == -1 && errno == EINTR)
+	    continue;
+	  if (trans == -1)
+	    return -1;
+	  if (trans == 0)
+	    break;
+	  done += trans;
+	}
+      s->ur_pos += done;
+      return done;
+    }
+#endif
+
   /* For read we can't do I/O in a loop like raw_write does, because
      that will break applications that wait for interactive I/O.  We
      still can loop around EINTR, though.  This however causes a
@@ -355,6 +415,11 @@ raw_write (unix_stream *s, const void *buf, ssize_t nbyte)
   ssize_t trans, bytes_left;
   char *buf_st;
 
+#ifdef HAVE_GFC_URING
+  if (s->ur)
+    return ur_write (s, buf, nbyte);
+#endif
+
   bytes_left = nbyte;
   buf_st = (char *) buf;
 
@@ -383,6 +448,24 @@ raw_write (unix_stream *s, const void *buf, ssize_t nbyte)
 static gfc_offset
 raw_seek (unix_stream *s, gfc_offset offset, int whence)
 {
+#ifdef HAVE_GFC_URING
+  if (s->ur)
+    {
+      if (whence == SEEK_SET)
+	s->ur_pos = offset;
+      else if (whence == SEEK_CUR)
+	s->ur_pos += offset;
+      else
+	{
+	  struct stat statbuf;
+	  if (gfc_uring_wait (s->ur) < 0
+	      || TEMP_FAILURE_RETRY (fstat (s->fd, &statbuf)) == -1)
+	    return -1;
+	  s->ur_pos = statbuf.st_size + offset;
+	}
+      return s->ur_pos;
+    }
+#endif
   while (true)
     {
       gfc_offset off = lseek (s->fd, offset, whence);
@@ -395,6 +478,10 @@ raw_seek (unix_stream *s, gfc_offset offset, int whence)
 static gfc_offset
 raw_tell (unix_stream *s)
 {
+#ifdef HAVE_GFC_URING
+  if (s->ur)
+    return s->ur_pos;
+#endif
   while (true)
     {
       gfc_offset off = lseek (s->fd, 0, SEEK_CUR);
@@ -408,6 +495,10 @@ static gfc_offset
 raw_size (unix_stream *s)
 {
   struct stat statbuf;
+#ifdef HAVE_GFC_URING
+  if (s->ur && gfc_uring_wait (s->ur) < 0)
+    return -1;
+#endif
   if (TEMP_FAILURE_RETRY (fstat (s->fd, &statbuf)) == -1)
     return -1;
   if (S_ISREG (statbuf.st_mode))
@@ -451,6 +542,13 @@ raw_truncate (unix_stream *s, gfc_offset length)
   lseek (s->fd, cur, SEEK_SET);
   return -1;
 #elif defined HAVE_FTRUNCATE
+#ifdef HAVE_GFC_URING
+  /* Writes in flight that end at or below LENGTH give the same file
+     whichever side of the truncation they land on.  */
+  if (s->ur && gfc_uring_pending (s->ur) > 0 && s->ur->hi > length
+      && gfc_uring_wait (s->ur) < 0)
+    return -1;
+#endif
   if (TEMP_FAILURE_RETRY (ftruncate (s->fd, length)) == -1)
     return -1;
   return 0;
@@ -466,7 +564,23 @@ static int
 raw_close (unix_stream *s)
 {
   int retval;
-  
+
+#ifdef HAVE_GFC_URING
+  if (s->ur)
+    {
+      int failed = gfc_uring_wait (s->ur), e = errno;
+      gfc_uring_destroy (s->ur);
+      s->ur = NULL;
+      if (failed)
+	{
+	  close (s->fd);
+	  free (s);
+	  errno = e;
+	  return -1;
+	}
+    }
+#endif
+
   if (s->fd == -1)
     retval = -1;
   else if (s->fd != STDOUT_FILENO
@@ -794,6 +908,86 @@ buf_init (unix_stream *s, bool unformatted)
 
   s->buffer = xmalloc (s->buffer_size);
   return 0;
+}
+
+/* Deferred writes through io_uring for the unit's stream.  The first
+   function switches them on and reports whether that worked; the others
+   are no-ops on any other stream.  */
+
+bool
+stream_uring_enable (stream *st)
+{
+#ifdef HAVE_GFC_URING
+  unix_stream *s = (unix_stream *) st;
+  struct stat statbuf;
+
+  if (st->vptr != &buf_vtable || s->ur
+      || TEMP_FAILURE_RETRY (fstat (s->fd, &statbuf)) == -1
+      || !S_ISREG (statbuf.st_mode))
+    return false;
+  s->ur = gfc_uring_create ();
+  if (s->ur == NULL)
+    return false;
+#if ASYNC_IO
+  {
+    char set[128];
+    if (async_io_cpu_mask (set, sizeof (set)))
+      syscall (__NR_io_uring_register, s->ur->fd, IORING_REGISTER_IOWQ_AFF,
+	       set, sizeof (set));
+  }
+#endif
+  s->ur_pos = s->physical_offset;
+  if (s->buffer_size == UNFORMATTED_BUFFER_SIZE_DEFAULT && s->ndirty == 0
+      && s->active == 0)
+    {
+      free (s->buffer);
+      s->buffer_size = GFC_URING_BUFFER_SIZE;
+      s->buffer = xmalloc (s->buffer_size);
+    }
+  return true;
+#else
+  (void) st;
+  return false;
+#endif
+}
+
+void
+stream_uring_nocopy (stream *st, bool nocopy)
+{
+#ifdef HAVE_GFC_URING
+  if (st->vptr == &buf_vtable)
+    ((unix_stream *) st)->ur_nocopy = nocopy;
+#else
+  (void) st, (void) nocopy;
+#endif
+}
+
+/* Returns 0, or -1 with errno set by a deferred write that failed.  */
+
+int
+stream_uring_wait (stream *st)
+{
+#ifdef HAVE_GFC_URING
+  unix_stream *s = (unix_stream *) st;
+  if (st->vptr == &buf_vtable && s->ur)
+    return gfc_uring_wait (s->ur);
+#else
+  (void) st;
+#endif
+  return 0;
+}
+
+bool
+stream_uring_pending (stream *st)
+{
+#ifdef HAVE_GFC_URING
+  unix_stream *s = (unix_stream *) st;
+  if (st->vptr == &buf_vtable && s->ur)
+    return gfc_uring_pending (s->ur) > 0;
+#else
+  (void) st;
+#endif
+  return false;
 }
 
 

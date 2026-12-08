@@ -697,6 +697,11 @@ typedef struct gfc_unit
   /* Contains the pointer to the async unit.  */
   struct async_unit *au;
 
+  /* Asynchronous output of this unit goes through io_uring instead of
+     an I/O thread (GFORTRAN_ASYNC_URING); the last ID= value given.  */
+  int uring;
+  int uring_id;
+
   /* Blosc compression of unformatted sequential records
      (GFORTRAN_COMPRESS).  compress: 0 off, 1 on.  compress_typesize is
      the element size of the item being written, for the shuffle filter.

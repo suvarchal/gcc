@@ -345,7 +345,9 @@ inquire_via_unit (st_parameter_inquire *iqp, gfc_unit *u)
 
       if ((cf2 & IOPARM_INQUIRE_HAS_PENDING) != 0)
 	{
-	  if (!ASYNC_IO || u->au == NULL)
+	  if (u->uring)
+	    *(iqp->pending) = stream_uring_pending (u->s);
+	  else if (!ASYNC_IO || u->au == NULL)
 	    *(iqp->pending) = 0;
 	  else
 	    {
