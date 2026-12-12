@@ -3168,6 +3168,10 @@ data_transfer_init (st_parameter_dt *dtp, int read_flag)
   GFC_INTEGER_4 cf = dtp->common.flags;
   namelist_info *ionml;
   async_unit *au;
+  unit_decimal decimal_status;
+  unit_round round_status;
+  unit_delim delim_status;
+  unit_pad pad_status;
 
   NOTE ("data_transfer_init");
 
@@ -3495,25 +3499,29 @@ data_transfer_init (st_parameter_dt *dtp, int read_flag)
   if (dtp->u.p.advance_status == ADVANCE_UNSPECIFIED)
     dtp->u.p.advance_status = ADVANCE_YES;
 
+  /* The decimal, round, delim and pad modes of the statement are kept in
+     the unit, where pending asynchronous statements read them.  Work them
+     out first and store them below without an intermediate value.  */
+
   /* Check the decimal mode.  */
-  dtp->u.p.current_unit->decimal_status
+  decimal_status
 	= !(cf & IOPARM_DT_HAS_DECIMAL) ? DECIMAL_UNSPECIFIED :
 	  find_option (&dtp->common, dtp->decimal, dtp->decimal_len,
 			decimal_opt, "Bad DECIMAL parameter in data transfer "
 			"statement");
 
-  if (dtp->u.p.current_unit->decimal_status == DECIMAL_UNSPECIFIED)
-	dtp->u.p.current_unit->decimal_status = dtp->u.p.current_unit->flags.decimal;
+  if (decimal_status == DECIMAL_UNSPECIFIED)
+    decimal_status = dtp->u.p.current_unit->flags.decimal;
 
   /* Check the round mode.  */
-  dtp->u.p.current_unit->round_status
+  round_status
 	= !(cf & IOPARM_DT_HAS_ROUND) ? ROUND_UNSPECIFIED :
 	  find_option (&dtp->common, dtp->round, dtp->round_len,
 			round_opt, "Bad ROUND parameter in data transfer "
 			"statement");
 
-  if (dtp->u.p.current_unit->round_status == ROUND_UNSPECIFIED)
-	dtp->u.p.current_unit->round_status = dtp->u.p.current_unit->flags.round;
+  if (round_status == ROUND_UNSPECIFIED)
+    round_status = dtp->u.p.current_unit->flags.round;
 
   /* Check the sign mode. */
   dtp->u.p.sign_status
@@ -3535,27 +3543,42 @@ data_transfer_init (st_parameter_dt *dtp, int read_flag)
 	dtp->u.p.blank_status = dtp->u.p.current_unit->flags.blank;
 
   /* Check the delim mode.  */
-  dtp->u.p.current_unit->delim_status
+  delim_status
 	= !(cf & IOPARM_DT_HAS_DELIM) ? DELIM_UNSPECIFIED :
 	  find_option (&dtp->common, dtp->delim, dtp->delim_len,
 	  delim_opt, "Bad DELIM parameter in data transfer statement");
 
-  if (dtp->u.p.current_unit->delim_status == DELIM_UNSPECIFIED)
+  if (delim_status == DELIM_UNSPECIFIED)
     {
       if (ionml && dtp->u.p.current_unit->flags.delim == DELIM_UNSPECIFIED)
-	dtp->u.p.current_unit->delim_status = DELIM_QUOTE;
+	delim_status = DELIM_QUOTE;
       else
-	dtp->u.p.current_unit->delim_status = dtp->u.p.current_unit->flags.delim;
+	delim_status = dtp->u.p.current_unit->flags.delim;
     }
 
   /* Check the pad mode.  */
-  dtp->u.p.current_unit->pad_status
+  pad_status
 	= !(cf & IOPARM_DT_HAS_PAD) ? PAD_UNSPECIFIED :
 	  find_option (&dtp->common, dtp->pad, dtp->pad_len, pad_opt,
 			"Bad PAD parameter in data transfer statement");
 
-  if (dtp->u.p.current_unit->pad_status == PAD_UNSPECIFIED)
-	dtp->u.p.current_unit->pad_status = dtp->u.p.current_unit->flags.pad;
+  if (pad_status == PAD_UNSPECIFIED)
+    pad_status = dtp->u.p.current_unit->flags.pad;
+
+  /* If a mode changes, pending statements have to finish with the modes
+     they were started with.  */
+  if (dtp->u.p.current_unit->decimal_status != decimal_status
+      || dtp->u.p.current_unit->round_status != round_status
+      || dtp->u.p.current_unit->delim_status != delim_status
+      || dtp->u.p.current_unit->pad_status != pad_status)
+    {
+      if (au && dtp->u.p.async && async_wait (&dtp->common, au))
+	return;
+      dtp->u.p.current_unit->decimal_status = decimal_status;
+      dtp->u.p.current_unit->round_status = round_status;
+      dtp->u.p.current_unit->delim_status = delim_status;
+      dtp->u.p.current_unit->pad_status = pad_status;
+    }
 
   /* Set up the subroutine that will handle the transfers.  */
 

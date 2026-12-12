@@ -1367,9 +1367,12 @@ parse_format (st_parameter_dt *dtp)
   /* Don't cache for internal units and set an arbitrary limit on the
      size of format strings we will cache.  (Avoids memory issues.)
      Also, the format_hash_table resides in the current_unit, so
-     child_dtio procedures would overwrite the parent table  */
+     child_dtio procedures would overwrite the parent table.  A cached
+     format holds the state of its traversal, so it cannot be shared with
+     an asynchronous statement that is still pending.  */
   format_cache_ok = !is_internal_unit (dtp)
-		    && (dtp->u.p.current_unit->child_dtio == 0);
+		    && (dtp->u.p.current_unit->child_dtio == 0)
+		    && !dtp->u.p.async;
 
   /* Lookup format string to see if it has already been parsed.  */
   if (format_cache_ok)
