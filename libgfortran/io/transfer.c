@@ -2822,6 +2822,115 @@ transfer_complex_write (st_parameter_dt *dtp, void *p, int kind)
   transfer_complex (dtp, p, kind);
 }
 
+/* Copy N elements of SIZE bytes between a buffer, where they are
+   adjacent, and an array section, where they are STRIDE bytes apart.  */
+
+static inline void
+gather_elements (char *restrict buf, const char *restrict data,
+		 index_type n, index_type size, index_type stride)
+{
+  index_type i;
+
+  switch (size)
+    {
+    case 4:
+      for (i = 0; i < n; i++)
+	memcpy (buf + 4 * i, data + i * stride, 4);
+      break;
+    case 8:
+      for (i = 0; i < n; i++)
+	memcpy (buf + 8 * i, data + i * stride, 8);
+      break;
+    default:
+      for (i = 0; i < n; i++)
+	memcpy (buf + size * i, data + i * stride, size);
+    }
+}
+
+static inline void
+scatter_elements (char *restrict data, const char *restrict buf,
+		  index_type n, index_type size, index_type stride)
+{
+  index_type i;
+
+  switch (size)
+    {
+    case 4:
+      for (i = 0; i < n; i++)
+	memcpy (data + i * stride, buf + 4 * i, 4);
+      break;
+    case 8:
+      for (i = 0; i < n; i++)
+	memcpy (data + i * stride, buf + 8 * i, 8);
+      break;
+    default:
+      for (i = 0; i < n; i++)
+	memcpy (data + i * stride, buf + size * i, size);
+    }
+}
+
+#define STRIDED_BUFFER_SIZE 4096
+
+/* Unformatted transfer of an array section whose elements are not
+   adjacent in memory.  The elements pass through a buffer in pieces, so
+   that the transfer routine is not called once per element.  */
+
+static void
+transfer_array_strided (st_parameter_dt *dtp, bt iotype, int kind,
+			index_type size, char *data, index_type rank,
+			index_type *count, const index_type *extent,
+			const index_type *stride)
+{
+  char buf[STRIDED_BUFFER_SIZE];
+  const index_type stride0 = stride[0];
+  const index_type nmax = STRIDED_BUFFER_SIZE / size;
+  const bool reading = dtp->u.p.mode == READING;
+  index_type n, m;
+
+  while (data)
+    {
+      m = extent[0] - count[0];
+      if (m > nmax)
+	m = nmax;
+
+      if (reading)
+	{
+	  if (unlikely (dtp->u.p.current_unit->endfile == AFTER_ENDFILE))
+	    return;
+	  dtp->u.p.transfer (dtp, iotype, buf, kind, size, m);
+	  if ((dtp->common.flags & IOPARM_LIBRETURN_MASK)
+	      != IOPARM_LIBRETURN_OK)
+	    return;
+	  scatter_elements (data, buf, m, size, stride0);
+	}
+      else
+	{
+	  gather_elements (buf, data, m, size, stride0);
+	  dtp->u.p.transfer (dtp, iotype, buf, kind, size, m);
+	}
+
+      data += stride0 * m;
+      count[0] += m;
+      n = 0;
+      while (count[n] == extent[n])
+	{
+	  count[n] = 0;
+	  data -= stride[n] * extent[n];
+	  n++;
+	  if (n == rank)
+	    {
+	      data = NULL;
+	      break;
+	    }
+	  else
+	    {
+	      count[n]++;
+	      data += stride[n];
+	    }
+	}
+    }
+}
+
 void
 transfer_array_inner (st_parameter_dt *dtp, gfc_array_char *desc, int kind,
 		      gfc_charlen_type charlen)
@@ -2872,6 +2981,20 @@ transfer_array_inner (st_parameter_dt *dtp, gfc_array_char *desc, int kind,
     tsize = 1;
 
   data = GFC_DESCRIPTOR_DATA (desc);
+
+  if (tsize == 1 && extent[0] > 1 && data
+      && dtp->u.p.current_unit
+      && (dtp->u.p.transfer == unformatted_read
+	  || dtp->u.p.transfer == unformatted_write)
+      && (iotype == BT_INTEGER || iotype == BT_UNSIGNED
+	  || iotype == BT_LOGICAL || iotype == BT_REAL
+	  || iotype == BT_COMPLEX)
+      && size > 0 && size <= STRIDED_BUFFER_SIZE / 16)
+    {
+      transfer_array_strided (dtp, iotype, kind, size, data, rank, count,
+			      extent, stride);
+      return;
+    }
 
   /* When reading, we need to check endfile conditions so we do not miss
      an END=label.  Make this separate so we do not have an extra test
