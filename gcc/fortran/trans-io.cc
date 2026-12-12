@@ -160,6 +160,10 @@ static GTY(()) tree iocall[IOCALL_NUM];
    transfer is complete.  */
 static enum { READ, WRITE, IOLENGTH } last_dt;
 
+/* Whether the last data transfer statement is an unformatted READ or
+   WRITE.  */
+static bool last_dt_unformatted;
+
 /* The data transfer parameter block that should be shared by all
    data transfer calls belonging to the same read/write/iolength.  */
 static GTY(()) tree dt_parm;
@@ -1901,6 +1905,8 @@ build_dt (tree function, gfc_code * code)
   else
     {
       dt = code->ext.dt;
+      last_dt_unformatted = (last_dt != IOLENGTH && !dt->format_expr
+			     && !dt->format_label && !dt->namelist);
       gcc_assert (dt != NULL);
     }
 
@@ -2599,6 +2605,111 @@ transfer_array_desc (gfc_se * se, gfc_typespec * ts, tree addr_expr)
 }
 
 
+/* Return true if all ultimate components of DERIVED are scalars or
+   explicit-shape arrays of one numeric or logical type and kind.  Set
+   *TS to that type and add the number of such elements to *N.  */
+
+static bool
+derived_of_one_type (gfc_symbol *derived, gfc_typespec **ts,
+		     unsigned HOST_WIDE_INT *n)
+{
+  gfc_component *c;
+
+  if (derived->attr.has_dtio_procs || derived->attr.pdt_type
+      || derived->attr.pdt_template || derived->attr.unlimited_polymorphic)
+    return false;
+
+  for (c = derived->components; c; c = c->next)
+    {
+      unsigned HOST_WIDE_INT m = 1, k = 0;
+
+      if (c->attr.pointer || c->attr.allocatable || c->attr.proc_pointer
+	  || c->attr.codimension || c->attr.pdt_kind || c->attr.pdt_len
+	  || c->attr.pdt_array || c->attr.pdt_string)
+	return false;
+
+      if (c->attr.dimension)
+	{
+	  mpz_t size;
+	  if (!c->as || c->as->type != AS_EXPLICIT || !spec_size (c->as, &size))
+	    return false;
+	  bool fits = mpz_fits_ulong_p (size);
+	  if (fits)
+	    m = mpz_get_ui (size);
+	  mpz_clear (size);
+	  if (!fits)
+	    return false;
+	}
+
+      switch (c->ts.type)
+	{
+	case BT_DERIVED:
+	  if (!derived_of_one_type (c->ts.u.derived, ts, &k))
+	    return false;
+	  break;
+	case BT_INTEGER:
+	case BT_UNSIGNED:
+	case BT_LOGICAL:
+	case BT_REAL:
+	case BT_COMPLEX:
+	  if (*ts && ((*ts)->type != c->ts.type || (*ts)->kind != c->ts.kind))
+	    return false;
+	  *ts = &c->ts;
+	  k = 1;
+	  break;
+	default:
+	  return false;
+	}
+      *n += m * k;
+    }
+  return true;
+}
+
+
+/* Transfer the simply contiguous array EXPR of a derived type whose
+   N ultimate components all have the type TS as one rank-one array of
+   that type.  In an unformatted transfer this is the same sequence of
+   values as the components of the elements in array element order.  */
+
+static void
+transfer_derived_array_flat (gfc_se *se, gfc_expr *expr, gfc_typespec *ts,
+			     unsigned HOST_WIDE_INT n)
+{
+  tree desc, flat, type, etype, size, lbound, ubound;
+
+  gfc_conv_expr_descriptor (se, expr);
+  desc = se->expr;
+
+  size = gfc_conv_descriptor_size (desc, expr->rank);
+  size = fold_build2_loc (input_location, MULT_EXPR, gfc_array_index_type,
+			  size, build_int_cst (gfc_array_index_type, n));
+  size = gfc_evaluate_now (size, &se->pre);
+
+  etype = gfc_typenode_for_spec (ts);
+  lbound = gfc_index_one_node;
+  ubound = size;
+  type = gfc_get_array_type_bounds (etype, 1, 0, &lbound, &ubound, 1,
+				    GFC_ARRAY_UNKNOWN, true);
+  flat = gfc_create_var (type, "flat");
+  DECL_ARTIFICIAL (flat) = 1;
+
+  gfc_conv_descriptor_data_set (&se->pre, flat,
+				gfc_conv_descriptor_data_get (desc));
+  gfc_conv_descriptor_offset_set (&se->pre, flat,
+				  build_int_cst (gfc_array_index_type, -1));
+  gfc_conv_descriptor_dtype_set (&se->pre, flat, gfc_get_dtype (type));
+  gfc_conv_descriptor_span_set (&se->pre, flat,
+				fold_convert (gfc_array_index_type,
+					      TYPE_SIZE_UNIT (etype)));
+  gfc_conv_descriptor_lbound_set (&se->pre, flat, gfc_rank_cst[0], lbound);
+  gfc_conv_descriptor_ubound_set (&se->pre, flat, gfc_rank_cst[0], ubound);
+  gfc_conv_descriptor_stride_set (&se->pre, flat, gfc_rank_cst[0],
+				  gfc_index_one_node);
+
+  transfer_array_desc (se, ts, gfc_build_addr_expr (NULL_TREE, flat));
+}
+
+
 /* gfc_trans_transfer()-- Translate a TRANSFER code node */
 
 tree
@@ -2731,6 +2842,34 @@ gfc_trans_transfer (gfc_code * code)
 
 	  transfer_array_desc (&se, &expr->ts, tmp);
 	  goto finish_block_label;
+	}
+
+      /* In an unformatted transfer, pass a contiguous array of a derived
+	 type without padding, whose components all have one numeric or
+	 logical type, to the library as an array of that type.  */
+      if (expr->ts.type == BT_DERIVED
+	  && last_dt_unformatted
+	  && expr->expr_type == EXPR_VARIABLE
+	  && ref && ref->next == NULL
+	  && !is_subref_array (expr)
+	  && gfc_is_simply_contiguous (expr, false, true))
+	{
+	  gfc_typespec *cts = NULL;
+	  unsigned HOST_WIDE_INT n = 0;
+
+	  if (derived_of_one_type (expr->ts.u.derived, &cts, &n) && n > 0)
+	    {
+	      tree dtype = gfc_typenode_for_spec (&expr->ts);
+	      tree etype = gfc_typenode_for_spec (cts);
+	      if (tree_fits_uhwi_p (TYPE_SIZE_UNIT (dtype))
+		  && tree_fits_uhwi_p (TYPE_SIZE_UNIT (etype))
+		  && (tree_to_uhwi (TYPE_SIZE_UNIT (dtype))
+		      == n * tree_to_uhwi (TYPE_SIZE_UNIT (etype))))
+		{
+		  transfer_derived_array_flat (&se, expr, cts, n);
+		  goto finish_block_label;
+		}
+	    }
 	}
 
 scalarize:
