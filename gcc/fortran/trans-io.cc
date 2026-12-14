@@ -2720,7 +2720,7 @@ transfer_derived_array_flat (gfc_se *se, gfc_expr *expr, gfc_typespec *ts,
   gfc_conv_descriptor_stride_set (&se->pre, flat, gfc_rank_cst[0],
 				  gfc_index_one_node);
 
-  transfer_array_desc (se, ts, gfc_build_addr_expr (NULL_TREE, flat));
+  transfer_array_desc (se, ts, gfc_build_addr_expr (NULL_TREE, flat), false);
 }
 
 
